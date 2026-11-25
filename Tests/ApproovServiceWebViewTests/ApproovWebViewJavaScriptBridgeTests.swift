@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import ApproovServiceWebViewCore
 
 final class ApproovWebViewJavaScriptBridgeTests: XCTestCase {
@@ -64,7 +65,7 @@ final class ApproovWebViewJavaScriptBridgeTests: XCTestCase {
         XCTAssertTrue(source.contains("window.__approovBridgeEnabled = true;"))
         XCTAssertTrue(source.contains("fetch: true"))
         XCTAssertTrue(source.contains("xhr: xhrBridgeEnabled"))
-        XCTAssertTrue(source.contains("forms: true"))
+        XCTAssertTrue(source.contains("forms: formBridgeEnabled"))
         XCTAssertTrue(source.contains("cookieSync: true"))
         XCTAssertTrue(source.contains("simulatedNavigations: true"))
     }
@@ -77,7 +78,7 @@ final class ApproovWebViewJavaScriptBridgeTests: XCTestCase {
         )
 
         XCTAssertTrue(source.contains("entry.excludedPathPrefixes"))
-        XCTAssertTrue(source.contains("matchesPathPrefix(pathname, excludedPathPrefix)"))
+        XCTAssertTrue(source.contains("matchesPathPrefix(pathname, canonicalPath(excludedPathPrefix))"))
     }
 
     func testScriptSourceIncludesUnprotectedRequestDiagnosticLogging() {
@@ -89,7 +90,7 @@ final class ApproovWebViewJavaScriptBridgeTests: XCTestCase {
 
         XCTAssertTrue(source.contains("kind: \"diagnostic\""))
         XCTAssertTrue(source.contains("event: \"unprotected-request-bypass\""))
-        XCTAssertTrue(source.contains("logUnprotectedRequestBypass(\"fetch\", request.url)"))
+        XCTAssertTrue(source.contains("logUnprotectedRequestBypass(\"fetch\", bypassURL)"))
         XCTAssertTrue(source.contains("logUnprotectedRequestBypass(\"xhr\", resolvedURL)"))
         XCTAssertTrue(source.contains("logUnprotectedRequestBypass(\"form\", actionURL)"))
     }
@@ -102,7 +103,9 @@ final class ApproovWebViewJavaScriptBridgeTests: XCTestCase {
         )
 
         XCTAssertTrue(source.contains("function ApproovXMLHttpRequest()"))
-        XCTAssertTrue(source.contains("const xhr = new OriginalXMLHttpRequest();"))
+        // A subclass keeps its prototype. A plain instance is the native object.
+        XCTAssertTrue(source.contains("Reflect.construct(OriginalXMLHttpRequest, [], new.target)"))
+        XCTAssertTrue(source.contains(": new OriginalXMLHttpRequest();"))
         XCTAssertTrue(source.contains("window.XMLHttpRequest.prototype = OriginalXMLHttpRequest.prototype;"))
         XCTAssertTrue(source.contains("if (!protectedState.active) {"))
     }
@@ -117,5 +120,15 @@ final class ApproovWebViewJavaScriptBridgeTests: XCTestCase {
         XCTAssertTrue(source.contains("const xhrBridgeEnabled = false;"))
         XCTAssertTrue(source.contains("if (xhrBridgeEnabled) {"))
         XCTAssertTrue(source.contains("xhr: xhrBridgeEnabled"))
+    }
+
+    func testDiagnosticsFollowTheDebugSetting() {
+        let quiet = ApproovWebViewJavaScriptBridge.scriptSource(
+            handlerName: "nativeBridge", protectedEndpoints: [], xhrBridgeEnabled: true)
+        XCTAssertTrue(quiet.contains("const diagnosticsEnabled = false;"))
+        XCTAssertTrue(quiet.contains("if (!diagnosticsEnabled) return;"))
+        let verbose = ApproovWebViewJavaScriptBridge.scriptSource(
+            handlerName: "nativeBridge", protectedEndpoints: [], xhrBridgeEnabled: true, diagnosticsEnabled: true)
+        XCTAssertTrue(verbose.contains("const diagnosticsEnabled = true;"))
     }
 }

@@ -17,6 +17,23 @@ final class ApproovWebViewServiceMutator: ApproovServiceMutator {
     }
 
     private static let requestScopeProperty = "ApproovWebViewBridge.ScopeID"
+    private static let signedRequestProperty = "ApproovWebViewBridge.AlreadySigned"
+    private static let mutatedRequestProperty = "ApproovWebViewBridge.Mutated"
+
+    /// Resets the per-hop markers, so the next signing pass signs the request
+    /// and applies the host mutation once.
+    static func clearAlreadySigned(_ request: inout URLRequest) {
+        let mutable = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
+        URLProtocol.removeProperty(forKey: signedRequestProperty, in: mutable)
+        URLProtocol.removeProperty(forKey: mutatedRequestProperty, in: mutable)
+        request = mutable as URLRequest
+    }
+
+    static func markAlreadySigned(_ request: inout URLRequest) {
+        let mutable = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
+        URLProtocol.setProperty(true, forKey: signedRequestProperty, in: mutable)
+        request = mutable as URLRequest
+    }
     private static let stateQueue = DispatchQueue(
         label: "ApproovWebViewServiceMutator.state",
         qos: .userInitiated
@@ -49,16 +66,42 @@ final class ApproovWebViewServiceMutator: ApproovServiceMutator {
             """
         )
 
-        let currentMutator = ApproovService.getServiceMutator()
-        guard !(currentMutator is ApproovWebViewServiceMutator) else {
+        if reinstallIfReplaced() {
+            logger.debug("Installed ApproovWebViewServiceMutator into ApproovService")
+        } else {
             logger.debug("ApproovWebViewServiceMutator already installed")
-            return
         }
+    }
 
-        logger.debug("Installing ApproovWebViewServiceMutator into ApproovService")
-        ApproovService.setServiceMutator(
-            ApproovWebViewServiceMutator(baseMutator: currentMutator)
-        )
+    /// Wraps the current service mutator when it is not this type.
+    ///
+    /// `ApproovService.initialize` and `setServiceMutator` both replace the
+    /// installed mutator. The executor calls this before each signed request,
+    /// so scoped requests keep their policy and `mutateRequest` keeps running.
+    /// Returns `true` when it had to install the wrapper.
+    @discardableResult
+    static func reinstallIfReplaced() -> Bool {
+        let currentMutator = ApproovService.getServiceMutator()
+        guard !(currentMutator is ApproovWebViewServiceMutator) else { return false }
+        ApproovService.setServiceMutator(ApproovWebViewServiceMutator(baseMutator: currentMutator))
+        return true
+    }
+
+    /// Applies the host's `mutateRequest` to a request tagged with a WebView
+    /// scope. Other requests pass through unchanged.
+    ///
+    /// The mutation runs once per signing pass. A host that wraps this mutator
+    /// in its own puts two of these in the chain after a reinstall, and the
+    /// second one must not apply `mutateRequest` again.
+    static func applyScopedMutation(to request: URLRequest) -> URLRequest {
+        guard let scopePolicy = scopePolicy(for: request),
+            URLProtocol.property(forKey: mutatedRequestProperty, in: request) as? Bool != true
+        else { return request }
+        scopePolicy.logger.debug("Applying host request mutation for \(request.logDescription)")
+        let mutated = scopePolicy.mutateRequest(request)
+        let marked = (mutated as NSURLRequest).mutableCopy() as! NSMutableURLRequest
+        URLProtocol.setProperty(true, forKey: mutatedRequestProperty, in: marked)
+        return marked as URLRequest
     }
 
     static func setWebViewScope(_ scopeID: String, on request: inout URLRequest) {
@@ -78,7 +121,7 @@ final class ApproovWebViewServiceMutator: ApproovServiceMutator {
     /// `ApproovWebViewConfiguration` and its closures (which may capture secrets)
     /// alive indefinitely.
     static func removeScope(_ scopeID: String) {
-        stateQueue.sync {
+        _ = stateQueue.sync {
             scopePolicies.removeValue(forKey: scopeID)
         }
     }
@@ -155,6 +198,9 @@ final class ApproovWebViewServiceMutator: ApproovServiceMutator {
     }
 
     func handleInterceptorShouldProcessRequest(_ request: URLRequest) throws -> Bool {
+        if URLProtocol.property(forKey: Self.signedRequestProperty, in: request) as? Bool == true {
+            return false
+        }
         if let scopePolicy = Self.scopePolicy(for: request) {
             guard isAllowedWebViewRequest(request, policy: scopePolicy) else {
                 Self.debugLog(
@@ -172,33 +218,9 @@ final class ApproovWebViewServiceMutator: ApproovServiceMutator {
         _ approovResults: ApproovTokenFetchResult,
         url: String
     ) throws -> Bool {
-        do {
-            return try baseMutator.handleInterceptorFetchTokenResult(
-                approovResults,
-                url: url
-            )
-        } catch let error as ApproovError {
-            let matchingPolicies = Self.policies(matching: url)
-            let canFailOpen = !matchingPolicies.isEmpty
-                && matchingPolicies.allSatisfy(\.allowRequestsWithoutApproovToken)
-
-            if canFailOpen {
-                switch error {
-                case .networkingError:
-                    matchingPolicies.first?.logger.debug(
-                        """
-                        Allowing fail-open handling after Approov networking error for \
-                        \(ApproovWebViewLogger.redactedURLForLog(url))
-                        """
-                    )
-                    return false
-                default:
-                    break
-                }
-            }
-
-            throw error
-        }
+        // The SDK callback does not identify the request or WebView scope.
+        // Never relax policy for unrelated host requests to the same URL.
+        try baseMutator.handleInterceptorFetchTokenResult(approovResults, url: url)
     }
 
     func handleInterceptorHeaderSubstitutionResult(
@@ -230,17 +252,13 @@ final class ApproovWebViewServiceMutator: ApproovServiceMutator {
             changes: changes
         )
 
-        guard let scopePolicy = Self.scopePolicy(for: processedRequest) else {
-            return processedRequest
-        }
-
-        scopePolicy.logger.debug("Applying host request mutation for \(processedRequest.logDescription)")
-        return scopePolicy.mutateRequest(processedRequest)
+        return Self.applyScopedMutation(to: processedRequest)
     }
 
     func handlePinningShouldProcessRequest(_ request: URLRequest) -> Bool {
         if let scopePolicy = Self.scopePolicy(for: request),
-           !isAllowedWebViewRequest(request, policy: scopePolicy) {
+            !isAllowedWebViewRequest(request, policy: scopePolicy)
+        {
             scopePolicy.logger.debug(
                 "Skipping pinning outside WebView protected allowlist: \(request.logDescription)"
             )
