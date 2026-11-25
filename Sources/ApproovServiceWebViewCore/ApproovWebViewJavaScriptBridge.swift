@@ -14,7 +14,8 @@ package enum ApproovWebViewJavaScriptBridge {
         protectedEndpoints: [ApproovWebViewProtectedEndpoint],
         xhrBridgeEnabled: Bool,
         maxRequestBodyBytes: Int = 10 * 1024 * 1024,
-        formBridgeEnabled: Bool = true
+        formBridgeEnabled: Bool = true,
+        diagnosticsEnabled: Bool = false
     ) -> String {
         let replacements = [
             handlerPlaceholder: String(decoding: try! JSONEncoder().encode(handlerName), as: UTF8.self),
@@ -22,6 +23,7 @@ package enum ApproovWebViewJavaScriptBridge {
             xhrBridgeEnabledPlaceholder: xhrBridgeEnabled ? "true" : "false",
             "__APPROOV_MAX_REQUEST_BODY_BYTES__": String(max(0, maxRequestBodyBytes)),
             "__APPROOV_FORM_BRIDGE_ENABLED__": formBridgeEnabled ? "true" : "false",
+            "__APPROOV_DIAGNOSTICS_ENABLED__": diagnosticsEnabled ? "true" : "false",
         ]
         // Substitute the template once. Inserted names and endpoint strings
         // must never be reinterpreted as additional template placeholders.
@@ -63,6 +65,7 @@ package enum ApproovWebViewJavaScriptBridge {
           const protectedEndpoints = __APPROOV_PROTECTED_ENDPOINTS__;
           const xhrBridgeEnabled = __APPROOV_XHR_BRIDGE_ENABLED__;
           const formBridgeEnabled = __APPROOV_FORM_BRIDGE_ENABLED__;
+          const diagnosticsEnabled = __APPROOV_DIAGNOSTICS_ENABLED__;
           const maxRequestBodyBytes = __APPROOV_MAX_REQUEST_BODY_BYTES__;
           if (!nativeHandler || typeof nativeHandler.postMessage !== "function") {
             return;
@@ -134,15 +137,24 @@ package enum ApproovWebViewJavaScriptBridge {
               .replace(/^(?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\/[^/\\]*/, "");
             const ambiguous = path => /%(?![0-9a-f]{2})|%2f|%5c|\\/i.test(path) ||
               path.split("/").some(segment => segment.includes("%") && [".", ".."].includes(canonicalPath(segment)));
-            if (ambiguous(rawPath) || ambiguous(resolvedURL.pathname)) {
-              throw new TypeError("Ambiguous protected URL path is not supported");
-            }
-            const pathname = canonicalPath(resolvedURL.pathname || "/");
-            return entries.some(entry => {
+            const resolvedPathname = canonicalPath(resolvedURL.pathname || "/");
+            const matchesRule = pathname => entries.some(entry => {
               const excludedPathPrefixes = Array.isArray(entry.excludedPathPrefixes) ? entry.excludedPathPrefixes : [];
               return matchesPathPrefix(pathname, canonicalPath(entry.pathPrefix || "/")) &&
                 !excludedPathPrefixes.some(excludedPathPrefix => matchesPathPrefix(pathname, canonicalPath(excludedPathPrefix)));
             });
+            if (!ambiguous(rawPath) && !ambiguous(resolvedURL.pathname)) return matchesRule(resolvedPathname);
+            // A server may or may not decode an encoded separator. Reject the
+            // request when either reading of the path falls under a rule. A
+            // path that no reading puts under a rule stays with the browser.
+            const decodedPaths = [rawPath, resolvedURL.pathname].map(path => {
+              const decoded = path.replace(/%2f/gi, "/").replace(/%5c|\\/gi, "/");
+              try { return canonicalPath(new URL("/" + decoded.replace(/^\/+/, ""), resolvedURL.origin + "/").pathname); } catch (_) { return null; }
+            });
+            if (decodedPaths.includes(null) || [resolvedPathname, ...decodedPaths].some(matchesRule)) {
+              throw new TypeError("Ambiguous protected URL path is not supported");
+            }
+            return false;
           };
 
           // The bridge supports finite, buffered bodies. Stop reading as soon as
@@ -274,7 +286,10 @@ package enum ApproovWebViewJavaScriptBridge {
             }));
           };
 
+          // Diagnostics exist for debug logging only. Without it, unprotected
+          // requests must not cost a native message each.
           const postDiagnostic = (payload) => {
+            if (!diagnosticsEnabled) return;
             try {
               Promise.resolve(nativeHandler.postMessage({
                 kind: "diagnostic",
@@ -534,7 +549,7 @@ package enum ApproovWebViewJavaScriptBridge {
             if (request.bodyUsed) throw new TypeError("Request body has already been consumed");
 
             if (request.mode === "no-cors" || request.redirect === "manual" || request.integrity ||
-                !["default", "no-store"].includes(request.cache) ||
+                !["default", "no-store", "no-cache", "reload"].includes(request.cache) ||
                 (typeof ReadableStream !== "undefined" && init?.body instanceof ReadableStream)) {
               throw new TypeError("This protected fetch option is not supported");
             }

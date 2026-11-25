@@ -37,9 +37,53 @@ package enum ApproovWebViewBrowserPolicy {
         guard ["cors", "same-origin", "navigate"].contains(mode),
             ["omit", "same-origin", "include"].contains(credentials),
             ["follow", "error"].contains(redirect),
-            ["default", "no-store"].contains(cache),
+            // The native session never reads or writes a cache, so every mode
+            // that forbids a cached answer already holds.
+            ["default", "no-store", "no-cache", "reload"].contains(cache),
             integrity.isEmpty
         else { throw ApproovWebViewBrowserPolicyError.unsupportedPolicy }
+    }
+
+    /// A simulated navigation is not subject to CORS. Limit it to what an
+    /// HTML form can send, so it cannot stand in for a preflighted request.
+    package static func validateNavigation(method: String, headers: [String: String], isFormRequest: Bool) throws {
+        guard isFormRequest, ["GET", "POST"].contains(method.uppercased()) else {
+            throw ApproovWebViewBrowserPolicyError.unsupportedPolicy
+        }
+        let formTypes = ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"]
+        for (name, value) in headers {
+            switch name.lowercased() {
+            case "accept":
+                continue
+            case "content-type":
+                let essence =
+                    value.split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces).lowercased()
+                    ?? ""
+                guard formTypes.contains(essence) else { throw ApproovWebViewBrowserPolicyError.unsupportedPolicy }
+            default:
+                throw ApproovWebViewBrowserPolicyError.unsupportedPolicy
+            }
+        }
+    }
+
+    /// Standard reason phrases. Foundation's localized strings are not these.
+    package static func reasonPhrase(forStatusCode status: Int) -> String {
+        let phrases: [Int: String] = [
+            200: "OK", 201: "Created", 202: "Accepted", 203: "Non-Authoritative Information", 204: "No Content",
+            205: "Reset Content", 206: "Partial Content", 300: "Multiple Choices", 301: "Moved Permanently",
+            302: "Found", 303: "See Other", 304: "Not Modified", 307: "Temporary Redirect",
+            308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized", 402: "Payment Required",
+            403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 406: "Not Acceptable",
+            407: "Proxy Authentication Required", 408: "Request Timeout", 409: "Conflict", 410: "Gone",
+            411: "Length Required", 412: "Precondition Failed", 413: "Content Too Large", 414: "URI Too Long",
+            415: "Unsupported Media Type", 416: "Range Not Satisfiable", 417: "Expectation Failed",
+            421: "Misdirected Request", 422: "Unprocessable Content", 425: "Too Early", 426: "Upgrade Required",
+            428: "Precondition Required", 429: "Too Many Requests", 431: "Request Header Fields Too Large",
+            451: "Unavailable For Legal Reasons", 500: "Internal Server Error", 501: "Not Implemented",
+            502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout",
+            505: "HTTP Version Not Supported", 511: "Network Authentication Required",
+        ]
+        return phrases[status] ?? ""
     }
 
     package static func validateMethod(_ method: String) throws -> String {

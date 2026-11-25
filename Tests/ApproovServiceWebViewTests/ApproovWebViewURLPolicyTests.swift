@@ -39,4 +39,28 @@ final class ApproovWebViewURLPolicyTests: XCTestCase {
             }
         }
     }
+
+    func testNonASCIIPrefixMatchesItsEncodedPath() {
+        let endpoint = ApproovWebViewProtectedEndpoint(host: "api.example.com", pathPrefix: "/café")
+        XCTAssertEqual(endpoint.pathPrefix, "/caf%C3%A9")
+        XCTAssertTrue(endpoint.hasMatchablePaths)
+        XCTAssertTrue(endpoint.matches(URL(string: "https://api.example.com/caf%C3%A9/menu")!))
+        XCTAssertTrue(endpoint.matches(URL(string: "https://api.example.com/caf%c3%a9")!))
+        XCTAssertFalse(endpoint.matches(URL(string: "https://api.example.com/cafe/menu")!))
+    }
+
+    func testPrefixesThatCannotMatchAreReported() {
+        for prefix in ["/api/../v1", "/a%2Fb", "/a%5Cb", "/api?x=1", "/api#part", "/bad%zz"] {
+            XCTAssertFalse(
+                ApproovWebViewProtectedEndpoint(host: "api.example.com", pathPrefix: prefix).hasMatchablePaths, prefix)
+            XCTAssertFalse(
+                ApproovWebViewProtectedEndpoint(
+                    host: "api.example.com", pathPrefix: "/", excludedPathPrefixes: [prefix]
+                ).hasMatchablePaths, prefix)
+        }
+        for prefix in ["/", "/api", "api/v1/", "/my path", "/%7Euser"] {
+            XCTAssertTrue(
+                ApproovWebViewProtectedEndpoint(host: "api.example.com", pathPrefix: prefix).hasMatchablePaths, prefix)
+        }
+    }
 }

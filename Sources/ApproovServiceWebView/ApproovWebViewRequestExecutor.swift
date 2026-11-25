@@ -32,6 +32,15 @@ final actor ApproovWebViewRequestExecutor {
     private let scopeID = UUID().uuidString
     private var didInitializeApproov = false
     private var activeRequests = 0
+    private var queuedRequests: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+
+    /// What the transport produced for one page request.
+    private enum TransportOutcome {
+        case response(Data, HTTPURLResponse, Bool)
+        /// A form navigation was redirected outside the protected rules.
+        /// WebKit loads the target itself, with no native header or token.
+        case browserNavigation(URL)
+    }
 
     init(
         configuration: ApproovWebViewConfiguration,
@@ -69,11 +78,8 @@ final actor ApproovWebViewRequestExecutor {
         -> ApproovWebViewExecutionResult
     {
         logger.debug("Starting native execution for \(proxyRequest.logDescription)")
-        guard activeRequests < configuration.maximumConcurrentRequests else {
-            throw URLError(.resourceUnavailable)
-        }
-        activeRequests += 1
-        defer { activeRequests -= 1 }
+        try await acquireRequestSlot()
+        defer { releaseRequestSlot() }
         if let body = proxyRequest.bodyBase64 {
             let maxBytes = max(0, configuration.maximumRequestBodyBytes)
             guard body.utf8.count / 4 <= (maxBytes / 3 + 1) else { throw URLError(.dataLengthExceedsMaximum) }
@@ -92,6 +98,13 @@ final actor ApproovWebViewRequestExecutor {
         try ApproovWebViewBrowserPolicy.validatePageHeaders(
             proxyRequest.headers,
             tokenHeader: configuration.approovTokenHeaderName)
+        if mode == "navigate" {
+            // Navigation skips the CORS checks, so it may carry only what an
+            // HTML form can send.
+            try ApproovWebViewBrowserPolicy.validateNavigation(
+                method: proxyRequest.method, headers: proxyRequest.headers,
+                isFormRequest: proxyRequest.requestSource == .form)
+        }
         let requestContext = try makeRequestContext(from: proxyRequest, context: context)
         if mode == "same-origin"
             && ApproovWebViewBrowserPolicy.isCrossOrigin(requestContext.requestURL, sourceOrigin: context.frameOrigin)
@@ -123,11 +136,9 @@ final actor ApproovWebViewRequestExecutor {
         }
         ApproovWebViewServiceMutator.setWebViewScope(scopeID, on: &request)
 
-        let data: Data
-        let httpResponse: HTTPURLResponse
-        let redirected: Bool
+        let outcome: TransportOutcome
         do {
-            (data, httpResponse, redirected) = try await performPinnedRequestFollowingRedirects(
+            outcome = try await performPinnedRequestFollowingRedirects(
                 request, credentials: credentials, context: context, mode: mode,
                 pageHeaders: proxyRequest.headers, redirectMode: proxyRequest.redirect ?? "follow",
                 requestedReferrer: proxyRequest.referrer, referrerPolicy: proxyRequest.referrerPolicy
@@ -141,6 +152,18 @@ final actor ApproovWebViewRequestExecutor {
         }
 
         await synchronizeCookiesBackIntoWebView()
+        let data: Data
+        let httpResponse: HTTPURLResponse
+        let redirected: Bool
+        switch outcome {
+        case .response(let responseData, let response, let wasRedirected):
+            (data, httpResponse, redirected) = (responseData, response, wasRedirected)
+        case .browserNavigation(let url):
+            logger.debug(
+                "Handing a form redirect outside the protected rules to WebKit: "
+                    + ApproovWebViewLogger.redactedURLForLog(url))
+            return .browserNavigation(URLRequest(url: url))
+        }
         logger.debug(
             """
             Native execution completed with status \(httpResponse.statusCode) \
@@ -156,7 +179,7 @@ final actor ApproovWebViewRequestExecutor {
         let proxyResponse = ApproovWebViewProxyResponse(
             url: finalURL.absoluteString,
             status: httpResponse.statusCode,
-            statusText: HTTPURLResponse.localizedString(forStatusCode: httpResponse.statusCode),
+            statusText: ApproovWebViewBrowserPolicy.reasonPhrase(forStatusCode: httpResponse.statusCode),
             headers: ApproovWebViewBrowserPolicy.exposedHeaders(
                 normalizeHeaders(httpResponse.allHeaderFields),
                 crossOrigin: mode != "navigate"
@@ -197,7 +220,7 @@ final actor ApproovWebViewRequestExecutor {
         _ request: URLRequest, credentials: String, context: ApproovWebViewRequestContext,
         mode: String, pageHeaders: [String: String], redirectMode: String,
         requestedReferrer: String?, referrerPolicy: String?
-    ) async throws -> (Data, HTTPURLResponse, Bool) {
+    ) async throws -> TransportOutcome {
         var currentRequest = request
         var redirectCount = 0
         var remainingPageHeaders = pageHeaders
@@ -247,7 +270,7 @@ final actor ApproovWebViewRequestExecutor {
             }
 
             guard var redirectRequest = proposedRedirect else {
-                return (data, httpResponse, redirectCount > 0)
+                return .response(data, httpResponse, redirectCount > 0)
             }
 
             guard redirectMode == "follow" else { throw URLError(.redirectToNonExistentLocation) }
@@ -266,6 +289,14 @@ final actor ApproovWebViewRequestExecutor {
 
             guard let sourceURL = httpResponse.url else {
                 throw ApproovWebViewBridgeError.nonHTTPResponse
+            }
+            if mode == "navigate", !configuration.isProtectedEndpoint(redirectURL) {
+                // Post, redirect, get: the result page often lives outside
+                // the protected rules. Nothing native follows that redirect.
+                guard ApproovWebViewRedirectPolicy.canHandOffToBrowser(redirectRequest, from: sourceURL) else {
+                    throw URLError(.unsupportedURL)
+                }
+                return .browserNavigation(redirectURL)
             }
             try ApproovWebViewRedirectPolicy.prepare(
                 &redirectRequest, from: sourceURL,
@@ -305,6 +336,16 @@ final actor ApproovWebViewRequestExecutor {
     private func performSignedRequest(_ request: URLRequest) async throws -> (Data, URLResponse, URLRequest?) {
         let tokenHeader =
             testTransport == nil ? ApproovService.getApproovTokenHeader() : configuration.approovTokenHeaderName
+        if testTransport == nil {
+            // ApproovService.initialize and setServiceMutator replace the
+            // installed mutator. Without it, mutateRequest stops silently.
+            if ApproovWebViewServiceMutator.reinstallIfReplaced() {
+                logger.error("The Approov service mutator was replaced. Reinstalled the WebView request hook.")
+            }
+            guard tokenHeader.caseInsensitiveCompare(configuration.approovTokenHeaderName) == .orderedSame else {
+                throw ApproovWebViewInitializationError.incompatibleConfiguration
+            }
+        }
         var unsigned = request
         // Foundation can carry URLProtocol properties into redirect proposals.
         ApproovWebViewServiceMutator.clearAlreadySigned(&unsigned)
@@ -333,6 +374,45 @@ final actor ApproovWebViewRequestExecutor {
         ApproovWebViewServiceMutator.markAlreadySigned(&signed)
         if let testTransport, !testTransport.usesNativeTransport { return try await testTransport.send(signed) }
         return try await performPinnedRequest(signed)
+    }
+
+    /// Takes a slot, or waits for one. Requests above the queue bound fail.
+    private func acquireRequestSlot() async throws {
+        if activeRequests < configuration.maximumConcurrentRequests {
+            activeRequests += 1
+            return
+        }
+        guard queuedRequests.count < configuration.maximumQueuedRequests else {
+            throw URLError(.resourceUnavailable)
+        }
+        let id = UUID()
+        try await withTaskCancellationHandler(
+            operation: {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        queuedRequests.append((id, continuation))
+                    }
+                }
+            },
+            onCancel: {
+                Task { await self.cancelQueuedRequest(id) }
+            })
+    }
+
+    /// Passes the slot to the oldest waiting request, or frees it.
+    private func releaseRequestSlot() {
+        if queuedRequests.isEmpty {
+            activeRequests -= 1
+        } else {
+            queuedRequests.removeFirst().continuation.resume()
+        }
+    }
+
+    private func cancelQueuedRequest(_ id: UUID) {
+        guard let index = queuedRequests.firstIndex(where: { $0.id == id }) else { return }
+        queuedRequests.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 
     /// Builds the native `URLRequest` from the JavaScript payload.

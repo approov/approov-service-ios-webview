@@ -169,7 +169,8 @@ public enum ApproovWebViewFactory {
                 protectedEndpoints: configuration.protectedEndpoints,
                 xhrBridgeEnabled: configuration.interceptXMLHttpRequests,
                 maxRequestBodyBytes: configuration.maximumRequestBodyBytes,
-                formBridgeEnabled: configuration.interceptForms
+                formBridgeEnabled: configuration.interceptForms,
+                diagnosticsEnabled: configuration.debugLoggingEnabled
             )
 
         guard installation(for: webView) == nil else {
@@ -248,6 +249,7 @@ public enum ApproovWebViewFactory {
             if !condition { throw ApproovWebViewInstallationError.invalidConfiguration(field) }
         }
         try require(configuration.maximumConcurrentRequests > 0, "maximumConcurrentRequests")
+        try require(configuration.maximumQueuedRequests >= 0, "maximumQueuedRequests")
         try require(
             configuration.maximumRequestDuration.isFinite && configuration.maximumRequestDuration > 0,
             "maximumRequestDuration")
@@ -275,6 +277,8 @@ public enum ApproovWebViewFactory {
             try require(
                 !endpoint.host.isEmpty && components.url?.host?.lowercased() == endpoint.host
                     && !endpoint.host.contains("*") && !endpoint.host.contains("@"), "protectedEndpoints.host")
+            // A prefix that cannot match would leave its paths unprotected.
+            try require(endpoint.hasMatchablePaths, "protectedEndpoints.pathPrefix")
         }
         for rule in configuration.allowedOrigins {
             if rule == "*" { continue }
@@ -288,6 +292,10 @@ public enum ApproovWebViewFactory {
                     && (components.path.isEmpty || components.path == "/") && components.query == nil
                     && components.fragment == nil && !candidate.contains("*")
                     && (components.port.map { (1...65_535).contains($0) } ?? true), "allowedOrigins")
+            if rule.contains("://*."), let host = components.host {
+                // "*.co.uk" or "*.github.io" would admit unrelated sites.
+                try require(!ApproovWebViewSitePolicy.isPublicSuffix(host), "allowedOrigins")
+            }
         }
     }
 

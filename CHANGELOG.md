@@ -13,6 +13,10 @@ Released versions are tagged in git.
   * Native requests use verified frame context, CORS checks, scoped cookie credentials, and referrer policy.
   * The native path buffers finite API responses. Unsupported browser policies reject explicitly.
   * Default limits are 10 MiB per body, 16 concurrent requests, and a 60-second resource deadline.
+  * Requests above the concurrent limit wait in order, up to `maximumQueuedRequests` (default 64).
+  * Form navigation carries only what an HTML form can send. A plain `GET` redirect out of the protected rules continues in WebKit.
+  * Installation rejects path prefixes that can never match and wildcard origins on a public suffix.
+  * The cache modes `no-cache` and `reload` are accepted.
   * Protected endpoint rules distinguish ports and use consistent encoded-path matching.
 
 ### Fixed
@@ -24,6 +28,11 @@ Released versions are tagged in git.
   * Honor protected-form cancellation, submitters, targets, base URLs, and HTML defaults.
   * Cancel native work on teardown and retain cookie-store ownership until mutations drain.
   * Redact error details and bound bridge payloads and response accumulation.
+  * Reinstall the WebView request hook when the service mutator is replaced after the first request.
+  * Name the kind of failure in the native log, without URLs or request data.
+  * Report unprotected requests to native only when debug logging is on.
+  * Return standard HTTP status text, and match non-ASCII path prefixes.
+  * Let ambiguous paths outside every protected rule stay with WebKit.
 
 ### Added
   * Independent form-interception configuration and explicit shared-service ownership.

@@ -113,4 +113,41 @@ final class ApproovWebViewBrowserPolicyTests: XCTestCase {
                 ["X-Test": "one", "x-test": "two"], tokenHeader: "Approov-Token"))
     }
 
+    func testCacheModesThatNeverReadACacheAreAccepted() {
+        for cache in ["default", "no-store", "no-cache", "reload"] {
+            XCTAssertNoThrow(
+                try ApproovWebViewBrowserPolicy.validateOptions(
+                    mode: "cors", credentials: "omit", redirect: "follow", cache: cache, integrity: ""), cache)
+        }
+        for cache in ["force-cache", "only-if-cached"] {
+            XCTAssertThrowsError(
+                try ApproovWebViewBrowserPolicy.validateOptions(
+                    mode: "cors", credentials: "omit", redirect: "follow", cache: cache, integrity: ""), cache)
+        }
+    }
+
+    func testNavigationAcceptsOnlyFormRequests() {
+        XCTAssertNoThrow(
+            try ApproovWebViewBrowserPolicy.validateNavigation(
+                method: "POST", headers: ["Accept": "text/html", "Content-Type": "multipart/form-data; boundary=x"],
+                isFormRequest: true))
+        XCTAssertNoThrow(
+            try ApproovWebViewBrowserPolicy.validateNavigation(method: "GET", headers: [:], isFormRequest: true))
+        XCTAssertThrowsError(
+            try ApproovWebViewBrowserPolicy.validateNavigation(method: "PUT", headers: [:], isFormRequest: true))
+        XCTAssertThrowsError(
+            try ApproovWebViewBrowserPolicy.validateNavigation(
+                method: "POST", headers: ["Content-Type": "application/json"], isFormRequest: true))
+        XCTAssertThrowsError(
+            try ApproovWebViewBrowserPolicy.validateNavigation(
+                method: "POST", headers: ["X-Custom": "1"], isFormRequest: true))
+        XCTAssertThrowsError(
+            try ApproovWebViewBrowserPolicy.validateNavigation(method: "GET", headers: [:], isFormRequest: false))
+    }
+
+    func testReasonPhrasesAreStandard() {
+        XCTAssertEqual(ApproovWebViewBrowserPolicy.reasonPhrase(forStatusCode: 200), "OK")
+        XCTAssertEqual(ApproovWebViewBrowserPolicy.reasonPhrase(forStatusCode: 404), "Not Found")
+        XCTAssertEqual(ApproovWebViewBrowserPolicy.reasonPhrase(forStatusCode: 299), "")
+    }
 }

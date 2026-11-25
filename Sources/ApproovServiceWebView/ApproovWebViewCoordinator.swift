@@ -101,7 +101,18 @@ public final class ApproovWebViewCoordinator: NSObject, WKScriptMessageHandlerWi
             replyHandler(nil, "The WebView bridge payload was not a dictionary.")
             return
         }
-        guard isAllowedFrame(message.frameInfo) else {
+        let frameIsAllowed = isAllowedFrame(message.frameInfo)
+        if body["kind"] as? String == "diagnostic" {
+            // Diagnostics come from every frame the script runs in. A frame
+            // outside the allowlist gets a quiet refusal, not an error line.
+            guard frameIsAllowed else {
+                replyHandler(nil, "This origin is not allowed to use the Approov WebView bridge.")
+                return
+            }
+            handleDiagnosticMessage(body, replyHandler: replyHandler)
+            return
+        }
+        guard frameIsAllowed else {
             logger.error("Rejecting bridge message from a frame outside the allowed origins")
             replyHandler(nil, "This origin is not allowed to use the Approov WebView bridge.")
             return
@@ -126,12 +137,13 @@ public final class ApproovWebViewCoordinator: NSObject, WKScriptMessageHandlerWi
             replyHandler(["cancelled": cancelled], nil)
             return
         }
-        if handleDiagnosticMessage(body, replyHandler: replyHandler) { return }
         guard executor != nil || executionOverride != nil else {
             replyHandler(nil, "The native bridge is not ready yet.")
             return
         }
-        guard pendingRequests.count < configuration.maximumConcurrentRequests else {
+        let (requestBound, boundOverflow) = configuration.maximumConcurrentRequests.addingReportingOverflow(
+            configuration.maximumQueuedRequests)
+        guard pendingRequests.count < (boundOverflow ? Int.max : requestBound) else {
             replyHandler(nil, "The native bridge has reached its request limit.")
             return
         }
@@ -212,6 +224,33 @@ public final class ApproovWebViewCoordinator: NSObject, WKScriptMessageHandlerWi
 
     private static let cancelledMessage = "The protected request was cancelled."
 
+    /// The fixed message plus the kind of error, for the native log only.
+    ///
+    /// The kind is a type and case name, or an `NSError` domain and code.
+    /// Associated values and descriptions are never included, because they
+    /// can hold URLs or request data.
+    static func errorLogDescription(_ error: Error) -> String {
+        "\(safeErrorMessage(error)) [\(errorKind(error))]"
+    }
+
+    static func errorKind(_ error: Error) -> String {
+        let mirror = Mirror(reflecting: error)
+        if mirror.displayStyle == .enum {
+            let typeName = String(describing: type(of: error))
+            if let caseName = mirror.children.first?.label {
+                return "\(typeName).\(caseName)"
+            }
+            // A case without a payload prints as its own name. Accept only a
+            // plain identifier, in case the type prints something else.
+            let caseName = String(describing: error)
+            if !caseName.isEmpty, caseName.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) }) {
+                return "\(typeName).\(caseName)"
+            }
+        }
+        let nativeError = error as NSError
+        return "\(nativeError.domain) \(nativeError.code)"
+    }
+
     private static func validRequestID(_ value: String) -> Bool {
         !value.isEmpty && value.utf8.count <= 128
     }
@@ -281,14 +320,17 @@ public final class ApproovWebViewCoordinator: NSObject, WKScriptMessageHandlerWi
                     case .navigation(let navigation):
                         try self.applyNavigationLoad(navigation)
                         pending.replyHandler(["navigationStarted": true], nil)
+                    case .browserNavigation(let request):
+                        try self.applyBrowserNavigation(request)
+                        pending.replyHandler(["navigationStarted": true], nil)
                     }
                 } catch {
-                    self.logger.error("WebView bridge request failed: \(Self.safeErrorMessage(error))")
+                    self.logger.error("WebView bridge request failed: \(Self.errorLogDescription(error))")
                     pending.replyHandler(nil, Self.safeErrorMessage(error))
                 }
             } catch {
                 guard let self, let pending = self.takeRequest(key, token: token) else { return }
-                self.logger.error("WebView bridge request failed: \(Self.safeErrorMessage(error))")
+                self.logger.error("WebView bridge request failed: \(Self.errorLogDescription(error))")
                 pending.replyHandler(nil, Self.safeErrorMessage(error))
             }
         }
@@ -379,13 +421,7 @@ public final class ApproovWebViewCoordinator: NSObject, WKScriptMessageHandlerWi
     private func handleDiagnosticMessage(
         _ bodyDictionary: [String: Any],
         replyHandler: @escaping (Any?, String?) -> Void
-    ) -> Bool {
-        guard let kind = bodyDictionary["kind"] as? String,
-            kind == "diagnostic"
-        else {
-            return false
-        }
-
+    ) {
         let event = bodyDictionary["event"] as? String ?? "unknown"
         switch event {
         case "unprotected-request-bypass":
@@ -404,7 +440,6 @@ public final class ApproovWebViewCoordinator: NSObject, WKScriptMessageHandlerWi
         }
 
         replyHandler(["logged": true], nil)
-        return true
     }
 
     /// Loads a native response back into the WebView as a real navigation.
@@ -412,6 +447,15 @@ public final class ApproovWebViewCoordinator: NSObject, WKScriptMessageHandlerWi
     /// `loadSimulatedRequest(...)` is the public WebKit API that lets us
     /// render a native HTTP response as if it had been produced by a page
     /// navigation to the same URL.
+    /// Lets WebKit follow a form redirect that left the protected rules.
+    private func applyBrowserNavigation(_ request: URLRequest) throws {
+        guard let webView else {
+            throw ApproovWebViewBridgeError.webViewUnavailable
+        }
+
+        webView.load(request)
+    }
+
     @MainActor
     private func applyNavigationLoad(_ navigationLoad: ApproovWebViewNavigationLoad) throws {
         guard let webView else {

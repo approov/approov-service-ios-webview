@@ -259,9 +259,13 @@ final class ApproovWebViewJavaScriptRuntimeTests: XCTestCase {
         try await load(view)
         let result = try await view.callAsyncJavaScript(
             """
-            for (const options of [{mode:'no-cors'}, {redirect:'manual'}, {integrity:'sha256-AAAA'}, {cache:'reload'}, {cache:'no-cache'}, {cache:'force-cache'}]) {
+            for (const options of [{mode:'no-cors'}, {redirect:'manual'}, {integrity:'sha256-AAAA'}, {cache:'force-cache'}]) {
                 try { await fetch('https://api.example.com/', options); return false; }
                 catch (error) { if (!(error instanceof TypeError)) return false; }
+            }
+            // The native route never reads a cache, so these two modes already hold.
+            for (const cache of ['reload', 'no-cache']) {
+                if ((await fetch('https://api.example.com/', { cache })).status !== 200) return false;
             }
             return true;
             """, arguments: [:], in: nil, contentWorld: .page)
@@ -495,6 +499,28 @@ final class ApproovWebViewJavaScriptRuntimeTests: XCTestCase {
             return (await fetch('https://api.example.com/%65cho')).status === 200;
             """, arguments: [:], in: nil, contentWorld: .page)
         XCTAssertEqual(result as? Bool, true)
+    }
+
+    func testAmbiguousPathsOutsideEveryRuleStayWithTheBrowser() async throws {
+        let view = try await fixture(
+            preScript: "window.fetch = async () => new Response('browser');",
+            protectedEndpoints: [
+                .init(host: "api.example.com", pathPrefix: "/api", excludedPathPrefixes: ["/api/public"])
+            ])
+        let result = try await view.callAsyncJavaScript(
+            """
+            for (const path of ['/assets/a%2Fb.json', '/assets/a%5Cb.json', '/assets/50%off']) {
+                const response = await fetch('https://api.example.com' + path);
+                if (await response.text() !== 'browser') return 'not browser: ' + path;
+            }
+            // Either reading of these paths falls under the rule, so they still reject.
+            for (const path of ['/api/a%2Fb', '/x/..%2Fapi/secret', '/%2Fapi/secret', '/api/public%2F..%2Fprivate']) {
+                try { await fetch('https://api.example.com' + path); return 'not rejected: ' + path; }
+                catch (error) { if (!(error instanceof TypeError)) return 'wrong error: ' + path; }
+            }
+            return 'ok';
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? String, "ok")
     }
 
     func testSubmitListenersCanCancelAndMutateProtectedForms() async throws {

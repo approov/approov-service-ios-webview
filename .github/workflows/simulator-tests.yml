@@ -2,7 +2,7 @@ name: iOS simulator regression tests
 
 on:
   push:
-    branches: [main, '0.6']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 

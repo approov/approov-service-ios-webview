@@ -65,15 +65,19 @@ Opaque frames and `file:` pages cannot initiate protected bridge requests.
 
 Simulated form navigation is restricted to the main frame.
 Iframe form navigation cannot replace the top-level document through the bridge.
+A form redirected with a plain `GET` to a page outside the protected rules continues in WebKit, with no token or native header.
 The form bridge can be disabled with `interceptForms: false`.
 
 Unsupported browser policies reject protected requests.
 Cross-site credentialed requests, `no-cors`, manual redirects, nonempty integrity metadata, and streaming are unsupported.
+The cache modes `force-cache` and `only-if-cached` are unsupported too.
+Installation rejects a path prefix that can never match, and a wildcard origin rule on a public suffix.
 The native route does not share WebKit's HTTP cache or preflight cache.
 Its default request path bypasses the local HTTP cache.
 
 The default limits are 10 MiB per request or response, 16 concurrent requests,
 and a 60-second native resource deadline. Configure these limits for the API.
+Requests above the concurrent limit wait in order. The queue holds 64 requests by default (`maximumQueuedRequests`). Requests above that are rejected.
 Event-stream responses reject rather than holding a bridge request open.
 
 Fetch response headers support ordinary read methods and reject mutations.

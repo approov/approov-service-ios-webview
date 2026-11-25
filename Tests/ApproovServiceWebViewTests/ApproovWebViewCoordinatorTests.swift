@@ -204,7 +204,7 @@ final class ApproovWebViewCoordinatorTests: XCTestCase {
         let limited = expectation(description: "second message limited")
         let configuration = ApproovWebViewConfiguration(
             approovConfig: "fixture", protectedEndpoints: [],
-            allowedOrigins: ["https://app.example.com"], maximumConcurrentRequests: 1)
+            allowedOrigins: ["https://app.example.com"], maximumConcurrentRequests: 1, maximumQueuedRequests: 0)
         let coordinator = ApproovWebViewCoordinator(configuration: configuration) { _, _ in
             started.fulfill()
             try await Task.sleep(nanoseconds: 30_000_000_000)

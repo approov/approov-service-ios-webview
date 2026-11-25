@@ -45,4 +45,23 @@ final class ApproovWebViewRedirectPolicyTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "X-Test"), "value")
     }
 
+    func testOnlyAPlainGetCanBeHandedToTheBrowser() {
+        let source = URL(string: "https://one.example/api/checkout")!
+        let plain = URLRequest(url: URL(string: "https://other.example/done")!)
+        XCTAssertTrue(ApproovWebViewRedirectPolicy.canHandOffToBrowser(plain, from: source))
+
+        var post = plain
+        post.httpMethod = "POST"
+        post.httpBody = Data("a=1".utf8)
+        XCTAssertFalse(ApproovWebViewRedirectPolicy.canHandOffToBrowser(post, from: source))
+
+        let downgrade = URLRequest(url: URL(string: "http://other.example/done")!)
+        XCTAssertFalse(ApproovWebViewRedirectPolicy.canHandOffToBrowser(downgrade, from: source))
+
+        let credentials = URLRequest(url: URL(string: "https://user:password@other.example/done")!)
+        XCTAssertFalse(ApproovWebViewRedirectPolicy.canHandOffToBrowser(credentials, from: source))
+
+        let scheme = URLRequest(url: URL(string: "app-scheme://done")!)
+        XCTAssertFalse(ApproovWebViewRedirectPolicy.canHandOffToBrowser(scheme, from: source))
+    }
 }

@@ -62,16 +62,33 @@ final class ApproovWebViewServiceMutator: ApproovServiceMutator {
             """
         )
 
-        let currentMutator = ApproovService.getServiceMutator()
-        guard !(currentMutator is ApproovWebViewServiceMutator) else {
+        if reinstallIfReplaced() {
+            logger.debug("Installed ApproovWebViewServiceMutator into ApproovService")
+        } else {
             logger.debug("ApproovWebViewServiceMutator already installed")
-            return
         }
+    }
 
-        logger.debug("Installing ApproovWebViewServiceMutator into ApproovService")
-        ApproovService.setServiceMutator(
-            ApproovWebViewServiceMutator(baseMutator: currentMutator)
-        )
+    /// Wraps the current service mutator when it is not this type.
+    ///
+    /// `ApproovService.initialize` and `setServiceMutator` both replace the
+    /// installed mutator. The executor calls this before each signed request,
+    /// so scoped requests keep their policy and `mutateRequest` keeps running.
+    /// Returns `true` when it had to install the wrapper.
+    @discardableResult
+    static func reinstallIfReplaced() -> Bool {
+        let currentMutator = ApproovService.getServiceMutator()
+        guard !(currentMutator is ApproovWebViewServiceMutator) else { return false }
+        ApproovService.setServiceMutator(ApproovWebViewServiceMutator(baseMutator: currentMutator))
+        return true
+    }
+
+    /// Applies the host's `mutateRequest` to a request tagged with a WebView
+    /// scope. Other requests pass through unchanged.
+    static func applyScopedMutation(to request: URLRequest) -> URLRequest {
+        guard let scopePolicy = scopePolicy(for: request) else { return request }
+        scopePolicy.logger.debug("Applying host request mutation for \(request.logDescription)")
+        return scopePolicy.mutateRequest(request)
     }
 
     static func setWebViewScope(_ scopeID: String, on request: inout URLRequest) {
@@ -222,12 +239,7 @@ final class ApproovWebViewServiceMutator: ApproovServiceMutator {
             changes: changes
         )
 
-        guard let scopePolicy = Self.scopePolicy(for: processedRequest) else {
-            return processedRequest
-        }
-
-        scopePolicy.logger.debug("Applying host request mutation for \(processedRequest.logDescription)")
-        return scopePolicy.mutateRequest(processedRequest)
+        return Self.applyScopedMutation(to: processedRequest)
     }
 
     func handlePinningShouldProcessRequest(_ request: URLRequest) -> Bool {

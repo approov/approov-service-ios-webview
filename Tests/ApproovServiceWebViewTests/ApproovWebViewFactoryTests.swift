@@ -170,4 +170,33 @@ final class ApproovWebViewFactoryTests: XCTestCase {
             allowedOrigins: ["https://app.example.com"]
         )
     }
+
+    @MainActor
+    func testUnmatchablePathPrefixesAreRejected() throws {
+        for prefix in ["/api/../v1", "/a%2Fb", "/api?x=1"] {
+            let configuration = ApproovWebViewConfiguration(
+                approovConfig: "fixture", protectedEndpoints: [.init(host: "api.example.com", pathPrefix: prefix)],
+                allowedOrigins: ["https://app.example.com"])
+            XCTAssertThrowsError(try ApproovWebViewFactory.makeWebView(configuration: configuration)) { error in
+                XCTAssertEqual(
+                    error as? ApproovWebViewInstallationError, .invalidConfiguration("protectedEndpoints.pathPrefix"))
+            }
+        }
+    }
+
+    @MainActor
+    func testWildcardOriginsOnAPublicSuffixAreRejected() throws {
+        for rule in ["https://*.co.uk", "https://*.github.io", "https://*.com"] {
+            let configuration = ApproovWebViewConfiguration(
+                approovConfig: "fixture", protectedEndpoints: [], allowedOrigins: [rule])
+            XCTAssertThrowsError(try ApproovWebViewFactory.makeWebView(configuration: configuration)) { error in
+                XCTAssertEqual(error as? ApproovWebViewInstallationError, .invalidConfiguration("allowedOrigins"))
+            }
+        }
+        let allowed = ApproovWebViewConfiguration(
+            approovConfig: "fixture", protectedEndpoints: [],
+            allowedOrigins: ["https://*.example.com", "https://*.shop.example.co.uk"])
+        let view = try ApproovWebViewFactory.makeWebView(configuration: allowed)
+        ApproovWebViewFactory.invalidate(on: view)
+    }
 }

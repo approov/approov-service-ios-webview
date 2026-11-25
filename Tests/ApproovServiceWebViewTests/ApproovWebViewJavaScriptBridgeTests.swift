@@ -119,4 +119,14 @@ final class ApproovWebViewJavaScriptBridgeTests: XCTestCase {
         XCTAssertTrue(source.contains("if (xhrBridgeEnabled) {"))
         XCTAssertTrue(source.contains("xhr: xhrBridgeEnabled"))
     }
+
+    func testDiagnosticsFollowTheDebugSetting() {
+        let quiet = ApproovWebViewJavaScriptBridge.scriptSource(
+            handlerName: "nativeBridge", protectedEndpoints: [], xhrBridgeEnabled: true)
+        XCTAssertTrue(quiet.contains("const diagnosticsEnabled = false;"))
+        XCTAssertTrue(quiet.contains("if (!diagnosticsEnabled) return;"))
+        let verbose = ApproovWebViewJavaScriptBridge.scriptSource(
+            handlerName: "nativeBridge", protectedEndpoints: [], xhrBridgeEnabled: true, diagnosticsEnabled: true)
+        XCTAssertTrue(verbose.contains("const diagnosticsEnabled = true;"))
+    }
 }

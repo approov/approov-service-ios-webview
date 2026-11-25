@@ -109,10 +109,11 @@ Unmatched requests continue through WebKit unchanged.
 | `maximumRequestDuration` | Native request resource deadline in seconds. Default: 60. |
 | `maximumResponseBodyBytes` | Maximum buffered response body size. Default: 10 MiB. |
 | `maximumConcurrentRequests` | Maximum active native bridge requests per view. Default: 16. |
+| `maximumQueuedRequests` | Requests above the active limit wait in order, up to this number. Further requests are rejected. Default: 64. |
 | `usesExistingApproovService` | Uses the service that the host already initialized. Default: `false`. |
 | `configureApproovService` | Hook for one-time Approov setup beyond the default initialization path. |
 | `mutateRequest` | Native-only request mutation point for secrets or headers that must not be exposed to page JavaScript. |
-| `debugLoggingEnabled` | Enables opt-in debug `OSLog` output for the native bridge lifecycle. |
+| `debugLoggingEnabled` | Enables opt-in debug `OSLog` output for the native bridge lifecycle. The page reports unprotected requests to native only when this is on. |
 | `bridgeHandlerName` | WebKit message handler name used by the injected bridge. |
 
 > [!IMPORTANT]
@@ -375,6 +376,15 @@ Opaque frames and `file:` pages cannot supply a protected browser context.
 Each bridge response is buffered within the configured body limits.
 Unsupported browser policies reject protected requests instead of silently changing their meaning.
 Cross-site credentialed calls, `no-cors`, manual redirects, integrity checks, and streaming are unsupported.
+The cache modes `default`, `no-store`, `no-cache` and `reload` are accepted. `force-cache` and `only-if-cached` reject.
+
+A protected form navigation carries only what an HTML form can send: `GET` or `POST`, a form content type, and no custom headers.
+If the server redirects such a form with a plain `GET` to a page outside `protectedEndpoints`, WebKit loads that page itself.
+No Approov token, cookie header or `mutateRequest` header goes with that load.
+A redirect that keeps the request body, or a redirect of a `fetch` or XHR, must stay inside the protected rules.
+
+A path prefix must be able to match. Installation rejects a prefix with a dot segment, an encoded separator, a query or a fragment.
+A wildcard origin rule must not sit on a public suffix such as `*.co.uk` or `*.github.io`.
 Native execution uses separate cache behavior from WebKit.
 See the [supported browser behavior](Documentation/ProductionIntegration.md#supported-browser-behavior) before choosing request policies.
 

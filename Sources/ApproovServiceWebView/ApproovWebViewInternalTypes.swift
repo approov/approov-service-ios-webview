@@ -65,6 +65,8 @@ struct ApproovWebViewNavigationLoad {
 enum ApproovWebViewExecutionResult {
     case response(ApproovWebViewProxyResponse)
     case navigation(ApproovWebViewNavigationLoad)
+    /// WebKit loads this request itself. Nothing native goes with it.
+    case browserNavigation(URLRequest)
 }
 
 /// Bridge-specific errors surfaced back to page JavaScript.

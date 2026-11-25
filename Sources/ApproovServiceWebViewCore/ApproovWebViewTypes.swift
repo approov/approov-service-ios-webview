@@ -3,7 +3,11 @@ import Foundation
 /// Describes the first content loaded into the protected WebView.
 ///
 /// `.request` is appropriate when the app opens a hosted web experience.
-/// `.htmlString` is useful for local demos or bundled HTML.
+///
+/// The bridge accepts messages only from frames with an HTTP or HTTPS origin.
+/// `.htmlString` needs an HTTP or HTTPS `baseURL`, for example a localhost URL
+/// in a demo. `.fileURL` content and `.htmlString` without such a base URL
+/// still load, but they cannot make protected requests.
 public enum ApproovWebViewContent {
     case htmlString(String, baseURL: URL?)
     case fileURL(URL, allowingReadAccessTo: URL)
@@ -62,6 +66,15 @@ public struct ApproovWebViewProtectedEndpoint: Sendable, Encodable {
 
     public var effectivePort: Int? { port ?? Self.defaultPort(for: scheme) }
 
+    /// False when a path prefix can never match a request: it holds a dot
+    /// segment, an encoded separator, a backslash, a query or a fragment.
+    /// Installation rejects such rules instead of leaving the path unprotected.
+    package var hasMatchablePaths: Bool {
+        ([pathPrefix] + excludedPathPrefixes).allSatisfy { prefix in
+            !prefix.contains("?") && !prefix.contains("#") && Self.canonicalEncodedPath(prefix) == prefix
+        }
+    }
+
     private static func defaultPort(for scheme: String) -> Int? {
         scheme == "https" ? 443 : scheme == "http" ? 80 : nil
     }
@@ -109,6 +122,11 @@ public struct ApproovWebViewProtectedEndpoint: Sendable, Encodable {
                         "%" + String(UnicodeScalar(hex[Int(value / 16)])) + String(UnicodeScalar(hex[Int(value % 16)]))
                 }
                 index += 3
+            } else if byte >= 0x80 || byte <= 0x20 || byte == 0x7f {
+                // URLs carry these bytes percent-encoded. Store rule prefixes
+                // the same way, so a prefix such as "/café" matches.
+                result += "%" + String(UnicodeScalar(hex[Int(byte / 16)])) + String(UnicodeScalar(hex[Int(byte % 16)]))
+                index += 1
             } else {
                 result.append(Character(UnicodeScalar(byte)))
                 index += 1
@@ -190,6 +208,9 @@ public struct ApproovWebViewConfiguration: Sendable {
     public let maximumRequestBodyBytes: Int
     public let maximumResponseBodyBytes: Int
     public let maximumConcurrentRequests: Int
+    /// Requests above `maximumConcurrentRequests` wait in order. Requests
+    /// above this second bound are rejected.
+    public let maximumQueuedRequests: Int
     public let maximumRequestDuration: TimeInterval
 
     /// The host initializes and configures ApproovURLSession itself in this mode.
@@ -231,6 +252,7 @@ public struct ApproovWebViewConfiguration: Sendable {
         maximumRequestBodyBytes: Int = 10 * 1024 * 1024,
         maximumResponseBodyBytes: Int = 10 * 1024 * 1024,
         maximumConcurrentRequests: Int = 16,
+        maximumQueuedRequests: Int = 64,
         maximumRequestDuration: TimeInterval = 60,
         usesExistingApproovService: Bool = false,
         configureApproovService: @escaping @Sendable () throws -> Void = {},
@@ -252,6 +274,7 @@ public struct ApproovWebViewConfiguration: Sendable {
         self.maximumRequestBodyBytes = maximumRequestBodyBytes
         self.maximumResponseBodyBytes = maximumResponseBodyBytes
         self.maximumConcurrentRequests = maximumConcurrentRequests
+        self.maximumQueuedRequests = maximumQueuedRequests
         self.maximumRequestDuration = maximumRequestDuration
         self.usesExistingApproovService = usesExistingApproovService
         self.configureApproovService = configureApproovService

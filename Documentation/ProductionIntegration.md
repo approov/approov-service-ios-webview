@@ -139,8 +139,8 @@ Use an application authentication design that stays within these boundaries.
 | WebKit HTTP cache | Separate from native execution. The bridge does not read or populate this cache. |
 | WebKit preflight cache | Separate from native execution. Native preflights do not reuse that cache. |
 
-For predictable native execution, use `cache: 'default'` or `cache: 'no-store'`.
-The bridge's default route bypasses the local HTTP cache.
+The native route accepts `cache: 'default'`, `'no-store'`, `'no-cache'` and `'reload'`. It never reads or writes a cache, so all four behave the same.
+`'force-cache'` and `'only-if-cached'` reject.
 Its default behavior therefore differs from an ordinary WebKit request with browser caching.
 Browser cache-specific behavior is outside the supported contract.
 Requests outside the protected rules retain their WebKit networking behavior.
@@ -184,10 +184,17 @@ The page must still inspect protected fetch and XHR HTTP status codes.
 A successful transport with status 400 or greater does not trigger the host's navigation delegate for an API request.
 Keep full native error descriptions and response bodies out of the retry interface and application logs.
 
+The page always receives a fixed message. The native log adds the kind of failure in brackets, for example `[NSURLErrorDomain -1001]` or `[ApproovWebViewBrowserPolicyError.corsRejected]`.
+The kind is a type and case name, or an error domain and code. It never contains a URL.
+`[ApproovWebViewInitializationError.existingServiceRequired]` means that the host already initialized Approov. Set `usesExistingApproovService: true`.
+
+The bridge checks its request hook before each protected request and installs it again when `ApproovService.initialize` or `setServiceMutator` replaced it.
+
 ## Check the complete request path
 
 - Make sure that each protected request matches its intended scheme, host, port, and path.
-- Make sure that redirects remain inside the approved destination rules.
+- Make sure that `fetch` and XHR redirects remain inside the approved destination rules.
+- A form may redirect with a plain `GET` to a page outside the rules. WebKit loads that page with no token or native header. Check that the page does not need them.
 - Make sure that the backend permits the required CORS origin, methods, headers, and credentials.
 - Make sure that the page handles HTTP errors without logging response bodies.
 - Make sure that fresh cookies reach the isolated WebView store before the first protected request.
