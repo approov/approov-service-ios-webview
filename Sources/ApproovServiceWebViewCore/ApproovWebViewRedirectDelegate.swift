@@ -108,6 +108,27 @@ package final class ApproovWebViewRedirectDelegate:
         completionHandler(nil)
     }
 
+    /// ApproovURLSession's own delegate forwards this call and relies on this
+    /// delegate to answer it. Without an answer the task never completes. A 301
+    /// or 308 triggers the call even when the session has no cache, so every
+    /// permanent redirect stalled until the resource deadline. Never cache.
+    package func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask,
+        willCacheResponse proposedResponse: CachedURLResponse,
+        completionHandler: @escaping (CachedURLResponse?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    /// Forwarded the same way: an unanswered call stalls the task. The
+    /// executor sends bodies as data, so the original bytes can be replayed.
+    package func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        needNewBodyStream completionHandler: @escaping (InputStream?) -> Void
+    ) {
+        completionHandler(task.originalRequest?.httpBody.map { InputStream(data: $0) })
+    }
+
     package func takeProposedRequest(
         for taskIdentifier: Int
     ) -> URLRequest? {

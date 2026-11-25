@@ -36,6 +36,16 @@ The SwiftUI README example passed compiler type checking against the simulator S
 An isolated customer example compiled with the local 0.6 package and the throwing installation API.
 That build used synthetic configuration values and did not run against customer servers.
 
+## Review follow-up, November 25, 2026
+
+A later review added fixes and 30 tests. The suite now contains 227 tests: 106 core and 121 service.
+It passed with Xcode 27.2 (27B52) on iPhone 18 Pro Max, iOS 27.0, and on iPhone 16 Pro Max, iOS 18.6.
+A Thread Sanitizer run on iOS 27.0 reported no data races.
+
+The new tests cover navigation policy, request queueing, the service mutator, redirects on real sockets,
+page unload, `XMLHttpRequest` subclasses and unusual status codes. The changelog lists each fix.
+The table above records the earlier 197-test run and is unchanged.
+
 ## Reproduce the run
 
 Run the suite with an installed iOS simulator:

@@ -50,7 +50,7 @@ final class ApproovWebViewURLPolicyTests: XCTestCase {
     }
 
     func testPrefixesThatCannotMatchAreReported() {
-        for prefix in ["/api/../v1", "/a%2Fb", "/a%5Cb", "/api?x=1", "/api#part", "/bad%zz"] {
+        for prefix in ["/api/../v1", "/a%2Fb", "/a%5Cb", "/api?x=1", "/api#part", "/bad%zz", "/api/*"] {
             XCTAssertFalse(
                 ApproovWebViewProtectedEndpoint(host: "api.example.com", pathPrefix: prefix).hasMatchablePaths, prefix)
             XCTAssertFalse(

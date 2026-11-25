@@ -84,6 +84,9 @@ Fetch response headers support ordinary read methods and reject mutations.
 Calls through `Headers.prototype` on the response header proxy fail the native
 brand check. Parsed XHR documents do not reproduce WebKit document URL metadata.
 XHR progress reports the buffered transfer, not incremental network delivery.
+A script that hooks `XMLHttpRequest.prototype.send` is not called for protected requests, and the replaced functions do not print as native code.
+`navigator.sendBeacon`, `EventSource` and `WebSocket` are not routed and receive no token.
+A reload after a protected form does not replay the form. See [known limits](../README.md#known-limits-with-page-libraries).
 Scripts must not replace the bridge wrappers or retain native event methods
 before bridge installation. Test the actual page libraries before migration.
 Review the [routing boundaries](../README.md#routing-boundaries-and-compatibility) before migrating an initial POST or a worker request.

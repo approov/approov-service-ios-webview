@@ -336,6 +336,8 @@ nonpersistent store. Install before loading and handle installation failures.
 | Links and other document navigation | Use WebKit. |
 | Images, scripts, styles, and other ordinary subresources | Use WebKit. |
 | Workers and service workers | Use their browser networking context. |
+| `navigator.sendBeacon`, `EventSource` and `WebSocket` | Use WebKit. They never receive an Approov token. |
+| Synchronous `XMLHttpRequest` to a protected endpoint | Throws `NotSupportedError`. Use an asynchronous request. |
 | Iframe form navigation or another form target | Cannot use simulated main-frame navigation. |
 
 For example, this initial document POST uses WebKit:
@@ -383,10 +385,33 @@ If the server redirects such a form with a plain `GET` to a page outside `protec
 No Approov token, cookie header or `mutateRequest` header goes with that load.
 A redirect that keeps the request body, or a redirect of a `fetch` or XHR, must stay inside the protected rules.
 
-A path prefix must be able to match. Installation rejects a prefix with a dot segment, an encoded separator, a query or a fragment.
+A path prefix is literal and must be able to match. Installation rejects a prefix with a dot segment, an encoded separator, a query, a fragment or an asterisk. `/api` already covers everything below it.
 A wildcard origin rule must not sit on a public suffix such as `*.co.uk` or `*.github.io`.
 Native execution uses separate cache behavior from WebKit.
 See the [supported browser behavior](Documentation/ProductionIntegration.md#supported-browser-behavior) before choosing request policies.
+
+## Known limits with page libraries
+
+The bridge replaces `fetch`, `XMLHttpRequest`, `form.submit`, `form.requestSubmit`, three `Event.prototype` methods and `attachShadow` with its own functions.
+Most pages do not notice. These cases behave differently from a browser:
+
+- **Scripts that hook `XMLHttpRequest.prototype.send`.** For a protected request the bridge sends natively, so a patched `send` on the prototype is not called. A header that such a hook adds is missing from the request. The same applies to a subclass that overrides `send`. Set headers with `setRequestHeader` before `send`, or use `fetch`. Monitoring tools that hook `send` do not see protected XHR requests.
+- **Tamper checks.** The replaced functions do not print as native code. A bot-detection or fraud script that checks for this can flag the page.
+- **Reload after a protected form.** The result page of a protected form comes from native code. A reload sends a plain WebKit request without an Approov token and does not replay the form. Disable pull to refresh on such pages, or handle reload in the host.
+- **Leaving a page.** When a document unloads, the bridge cancels its protected requests. A request that the server already accepted is not undone.
+- **Subclasses.** `class X extends XMLHttpRequest` works and stays bridged. Overrides of `send` in the subclass are covered by the first point.
+- **A failed protected form shows nothing by default.** A browser would show an error page. The bridge leaves the page as it is and dispatches `approov:form-error` on the form. The event bubbles and carries `detail.message`. Listen for it and show an error.
+- **Bursts.** With the default limits a view runs 16 protected requests and holds 64 more in a queue. A page that starts more than 80 at once sees the rest fail.
+
+A form with `data-approov-submit-mode="response"` stays on the page instead of navigating. It receives `approov:form-response` with `detail.status`, `detail.ok`, `detail.headers`, `detail.bodyText` and `detail.bodyBase64`.
+
+```javascript
+document.addEventListener('approov:form-error', event => {
+    showError(event.detail.message);
+});
+```
+
+Test the real page with its real libraries before release.
 
 ## Simulator regression tests
 

@@ -81,6 +81,21 @@ package enum ApproovWebViewJavaScriptBridge {
           const imageCoordinates = new WeakMap();
           const textDecoder = new TextDecoder();
 
+          // Requests this document handed to native code and has not seen
+          // answered. A document that goes away cannot use the replies, so its
+          // native work is cancelled and the request slots are freed.
+          const inFlightRequestIDs = new Set();
+          window.addEventListener("pagehide", () => {
+            for (const requestId of inFlightRequestIDs) {
+              try {
+                Promise.resolve(nativeHandler.postMessage({ kind: "cancel", requestId })).catch(() => {});
+              } catch (_) {
+                // The bridge may already be closed.
+              }
+            }
+            inFlightRequestIDs.clear();
+          });
+
           // Serializes arbitrary request bodies into base64 so Swift receives the
           // exact bytes JavaScript intended to place on the network.
           const arrayBufferToBase64 = (buffer) => {
@@ -277,10 +292,19 @@ package enum ApproovWebViewJavaScriptBridge {
                 headers: { value: immutableResponseHeaders(nativeResponse.headers), enumerable: true },
                 clone: { value: () => decorate(clone()) },
               });
+              if (!constructibleStatus) {
+                Object.defineProperties(response, {
+                  status: { value: nativeResponse.status, enumerable: true },
+                  ok: { value: false, enumerable: true },
+                });
+              }
               return response;
             };
+            // The Response constructor accepts 200 to 599 only. A server can
+            // still answer with another code, such as 999. Report it as it is.
+            const constructibleStatus = nativeResponse.status >= 200 && nativeResponse.status <= 599;
             return decorate(new Response(nullBody ? null : responseBytes, {
-              status: nativeResponse.status,
+              status: constructibleStatus ? nativeResponse.status : 200,
               statusText: nativeResponse.statusText,
               headers: nativeResponse.headers,
             }));
@@ -521,7 +545,14 @@ package enum ApproovWebViewJavaScriptBridge {
 
             try {
               const payload = await serializeFormSubmission(form, submitter, point);
-              const nativeResponse = await nativeHandler.postMessage(payload);
+              payload.requestId = allocateRequestID();
+              inFlightRequestIDs.add(payload.requestId);
+              let nativeResponse;
+              try {
+                nativeResponse = await nativeHandler.postMessage(payload);
+              } finally {
+                inFlightRequestIDs.delete(payload.requestId);
+              }
 
               if (payload.responseHandling === "response") {
                 handleNativeFormResponse(form, nativeResponse);
@@ -572,12 +603,14 @@ package enum ApproovWebViewJavaScriptBridge {
               if (signal.aborted) throw signal.reason || new DOMException("Aborted", "AbortError");
               payload.requestId = requestId;
               sent = true;
+              inFlightRequestIDs.add(requestId);
               const nativeReply = Promise.resolve(nativeHandler.postMessage(payload)).catch(() => {
                 throw new TypeError("Protected fetch failed");
               });
               const nativeResponse = await Promise.race([nativeReply, aborted]);
               return makeFetchResponse(nativeResponse, request.method);
             } finally {
+              inFlightRequestIDs.delete(requestId);
               signal.removeEventListener("abort", onAbort);
             }
           };
@@ -669,7 +702,11 @@ package enum ApproovWebViewJavaScriptBridge {
           // endpoint. This avoids breaking WebKit-only XHR behavior on pages that
           // never needed Approov interception in the first place.
           function ApproovXMLHttpRequest() {
-            const xhr = new OriginalXMLHttpRequest();
+            // Reflect.construct keeps the prototype of a subclass, so an
+            // instance of "class X extends XMLHttpRequest" is still an X.
+            const xhr = new.target && new.target !== ApproovXMLHttpRequest
+              ? Reflect.construct(OriginalXMLHttpRequest, [], new.target)
+              : new OriginalXMLHttpRequest();
             const nativeOpen = xhr.open.bind(xhr);
             const nativeSend = xhr.send.bind(xhr);
             const nativeAbort = xhr.abort.bind(xhr);
@@ -1084,7 +1121,8 @@ package enum ApproovWebViewJavaScriptBridge {
                   headers["content-type"] = headers["content-type"].replace(/(;\s*charset\s*=\s*)(?:"[^"]*"|[^;]*)/gi, "$1UTF-8");
                 }
                 protectedState.sent = true;
-                const nativeResponse = await nativeHandler.postMessage({
+                inFlightRequestIDs.add(requestId);
+                const nativeResponse = await Promise.resolve(nativeHandler.postMessage({
                   requestId,
                   url: protectedState.url,
                   method: protectedState.method,
@@ -1097,7 +1135,7 @@ package enum ApproovWebViewJavaScriptBridge {
                   mode: "cors",
                   redirect: "follow",
                   cache: "no-store",
-                });
+                })).finally(() => inFlightRequestIDs.delete(requestId));
 
                 if (!isCurrent()) {
                   return;
@@ -1335,6 +1373,13 @@ package enum ApproovWebViewJavaScriptBridge {
           if (xhrBridgeEnabled) {
             window.XMLHttpRequest = ApproovXMLHttpRequest;
             window.XMLHttpRequest.prototype = OriginalXMLHttpRequest.prototype;
+            // "new xhr.constructor()" must also return a bridged instance.
+            Object.defineProperty(OriginalXMLHttpRequest.prototype, "constructor", {
+              configurable: true,
+              enumerable: false,
+              value: ApproovXMLHttpRequest,
+              writable: true,
+            });
           }
           window.__approovBridgeEnabled = true;
           window.__approovBridgeFeatures = {

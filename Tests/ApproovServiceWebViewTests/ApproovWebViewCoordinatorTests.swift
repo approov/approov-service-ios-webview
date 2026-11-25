@@ -273,6 +273,54 @@ final class ApproovWebViewCoordinatorTests: XCTestCase {
         withExtendedLifetime(view) {}
     }
 
+    func testPageNavigationCancelsItsNativeRequests() async throws {
+        let started = expectation(description: "native request started")
+        let configuration = ApproovWebViewConfiguration(
+            approovConfig: "fixture", protectedEndpoints: [.init(host: "api.example.com", pathPrefix: "/")],
+            allowedOrigins: ["https://app.example.com"])
+        let coordinator = ApproovWebViewCoordinator(configuration: configuration) { _, _ in
+            started.fulfill()
+            try await Task.sleep(nanoseconds: 30_000_000_000)
+            return Self.response()
+        }
+        let view = try ApproovWebViewFactory.makeWebView(configuration: configuration, coordinator: coordinator)
+        view.loadHTMLString(
+            "<script>fetch('https://api.example.com/v1').catch(function () {});</script>",
+            baseURL: URL(string: "https://app.example.com/one"))
+        await fulfillment(of: [started], timeout: 5)
+        XCTAssertEqual(coordinator.activeRequestCount, 1)
+
+        view.loadHTMLString("<p>next page</p>", baseURL: URL(string: "https://app.example.com/two"))
+        for _ in 0..<100 where coordinator.activeRequestCount > 0 { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertEqual(coordinator.activeRequestCount, 0, "A page that is gone must not keep a request slot")
+        ApproovWebViewFactory.invalidate(on: view)
+    }
+
+    func testRedirectHandOffLoadsTheTargetThroughWebKit() async throws {
+        let configuration = makeConfiguration()
+        let destination = URL(string: "https://app.example.com/order/complete")!
+        let coordinator = ApproovWebViewCoordinator(configuration: configuration) { _, _ in
+            .browserNavigation(URLRequest(url: destination))
+        }
+        let view = try ApproovWebViewFactory.makeWebView(configuration: configuration, coordinator: coordinator)
+        let handedOff = expectation(description: "WebKit received the redirect target")
+        let recorder = NavigationRecorder { request in
+            guard request.url == destination else { return .allow }
+            XCTAssertEqual(request.httpMethod, "GET")
+            let names = Set((request.allHTTPHeaderFields ?? [:]).keys.map { $0.lowercased() })
+            XCTAssertTrue(names.isDisjoint(with: ["approov-token", "cookie", "api-key", "origin"]))
+            handedOff.fulfill()
+            // The fixture host does not exist. The request itself is the evidence.
+            return .cancel
+        }
+        view.navigationDelegate = recorder
+        let script = Self.postMessageScript.replacingOccurrences(
+            of: "responseHandling: 'response'", with: "responseHandling: 'navigation'")
+        view.loadHTMLString("<script>" + script + "</script>", baseURL: URL(string: "https://app.example.com/form"))
+        await fulfillment(of: [handedOff], timeout: 5)
+        withExtendedLifetime((view, recorder)) {}
+    }
+
     private func makeConfiguration() -> ApproovWebViewConfiguration {
         ApproovWebViewConfiguration(
             approovConfig: "fixture", protectedEndpoints: [], allowedOrigins: ["https://app.example.com"])
@@ -292,6 +340,18 @@ final class ApproovWebViewCoordinatorTests: XCTestCase {
             responseHandling: 'response', requestSource: 'fetch'
         }).catch(function () {});
         """
+}
+
+@MainActor
+private final class NavigationRecorder: NSObject, WKNavigationDelegate {
+    private let decide: (URLRequest) -> WKNavigationActionPolicy
+    init(decide: @escaping (URLRequest) -> WKNavigationActionPolicy) { self.decide = decide }
+    func webView(
+        _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        decisionHandler(decide(navigationAction.request))
+    }
 }
 
 @MainActor

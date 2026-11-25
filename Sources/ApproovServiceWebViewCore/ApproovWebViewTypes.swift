@@ -68,10 +68,13 @@ public struct ApproovWebViewProtectedEndpoint: Sendable, Encodable {
 
     /// False when a path prefix can never match a request: it holds a dot
     /// segment, an encoded separator, a backslash, a query or a fragment.
+    /// An asterisk is refused too. Prefixes are literal, so "/api/*" would
+    /// match nothing a page requests.
     /// Installation rejects such rules instead of leaving the path unprotected.
     package var hasMatchablePaths: Bool {
         ([pathPrefix] + excludedPathPrefixes).allSatisfy { prefix in
-            !prefix.contains("?") && !prefix.contains("#") && Self.canonicalEncodedPath(prefix) == prefix
+            !prefix.contains("?") && !prefix.contains("#") && !prefix.contains("*")
+                && Self.canonicalEncodedPath(prefix) == prefix
         }
     }
 

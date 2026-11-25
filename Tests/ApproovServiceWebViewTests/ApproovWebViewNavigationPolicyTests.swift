@@ -180,6 +180,40 @@ private final class RequestLog: @unchecked Sendable {
         } catch { XCTAssertEqual((error as? URLError)?.code, .unsupportedURL) }
     }
 
+    func testRedirectThatKeepsTheBodyResendsTheOriginalBytes() async throws {
+        let log = RequestLog()
+        let body = Data("a=1&b=2".utf8)
+        let next = URL(string: "https://page.example.com/api/next")!
+        let executor = try executor(endpoints: [.init(host: "page.example.com", pathPrefix: "/api")]) { request in
+            log.add(request)
+            if request.url == next {
+                return (
+                    Data(),
+                    HTTPURLResponse(url: next, statusCode: 200, httpVersion: nil, headerFields: [:])!, nil
+                )
+            }
+            // Foundation proposes the preserved body as a stream, not as data.
+            var proposed = URLRequest(url: next)
+            proposed.httpMethod = "POST"
+            proposed.httpBodyStream = InputStream(data: body)
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 307, httpVersion: nil, headerFields: ["Location": next.absoluteString])!
+            return (Data(), response, proposed)
+        }
+        let request = try decode([
+            "url": "https://page.example.com/api/first", "method": "POST",
+            "headers": ["Content-Type": "application/x-www-form-urlencoded"],
+            "bodyBase64": body.base64EncodedString(),
+            "responseHandling": "response", "requestSource": "fetch", "credentials": "omit",
+        ])
+        _ = try await executor.execute(request, context: context)
+        let second = try XCTUnwrap(log.requests.last)
+        XCTAssertEqual(log.requests.count, 2)
+        XCTAssertEqual(second.httpMethod, "POST")
+        XCTAssertEqual(second.httpBody, body)
+        XCTAssertNil(second.httpBodyStream)
+    }
+
     func testStatusTextIsTheStandardReasonPhrase() async throws {
         let executor = try executor(endpoints: [.init(host: "page.example.com", pathPrefix: "/api")]) { request in
             (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: [:])!, nil)

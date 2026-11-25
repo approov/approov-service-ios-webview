@@ -95,6 +95,33 @@ final class ApproovWebViewJavaScriptRuntimeTests: XCTestCase {
         return view
     }
 
+    /// Leaves requests unanswered until the page cancels them.
+    private final class PendingReply: NSObject, WKScriptMessageHandlerWithReply {
+        private(set) var started: [String] = []
+        private(set) var cancelled: [String] = []
+        private var replies: [String: (Any?, String?) -> Void] = [:]
+
+        func userContentController(
+            _ userContentController: WKUserContentController,
+            didReceive message: WKScriptMessage,
+            replyHandler: @escaping (Any?, String?) -> Void
+        ) {
+            let payload = message.body as? [String: Any] ?? [:]
+            guard let requestID = payload["requestId"] as? String else {
+                replyHandler(nil, "missing request ID")
+                return
+            }
+            if payload["kind"] as? String == "cancel" {
+                cancelled.append(requestID)
+                replies.removeValue(forKey: requestID)?(nil, "cancelled")
+                replyHandler(["cancelled": true], nil)
+            } else {
+                started.append(requestID)
+                replies[requestID] = replyHandler
+            }
+        }
+    }
+
     private final class Reply: NSObject, WKScriptMessageHandlerWithReply {
         func userContentController(
             _ userContentController: WKUserContentController,
@@ -521,6 +548,70 @@ final class ApproovWebViewJavaScriptRuntimeTests: XCTestCase {
             return 'ok';
             """, arguments: [:], in: nil, contentWorld: .page)
         XCTAssertEqual(result as? String, "ok")
+    }
+
+    func testStatusOutsideTheResponseConstructorRangeIsReported() async throws {
+        let view = try await fixture()
+        let result = try await view.callAsyncJavaScript(
+            """
+            const response = await fetch('https://api.example.com/echo?status=999');
+            if (response.status !== 999 || response.ok) return 'wrong status';
+            const copy = response.clone();
+            if (copy.status !== 999 || copy.ok) return 'wrong clone status';
+            return (await copy.text()).length > 0 ? 'ok' : 'empty body';
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? String, "ok")
+    }
+
+    func testSubclassesOfXMLHttpRequestStayBridged() async throws {
+        let view = try await fixture()
+        let result = try await view.callAsyncJavaScript(
+            """
+            class Client extends XMLHttpRequest { label() { return 'client'; } }
+            const xhr = new Client();
+            if (!(xhr instanceof Client) || !(xhr instanceof XMLHttpRequest)) return 'subclass identity lost';
+            if (xhr.label() !== 'client' || xhr.constructor !== Client) return 'subclass members lost';
+            const plain = new XMLHttpRequest();
+            if (plain.constructor !== XMLHttpRequest) return 'constructor differs';
+            for (const candidate of [xhr, new plain.constructor()]) {
+                candidate.open('GET', 'https://api.example.com/echo');
+                await new Promise(resolve => { candidate.onloadend = resolve; candidate.send(); });
+                if (candidate.status !== 200 || JSON.parse(candidate.responseText).requestSource !== 'xhr') {
+                    return 'not bridged';
+                }
+            }
+            return 'ok';
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? String, "ok")
+    }
+
+    func testPageUnloadCancelsRequestsInFlight() async throws {
+        let handler = PendingReply()
+        let controller = WKUserContentController()
+        controller.addScriptMessageHandler(handler, contentWorld: .page, name: "bridge")
+        controller.addUserScript(
+            WKUserScript(
+                source: ApproovWebViewJavaScriptBridge.scriptSource(
+                    handlerName: "bridge", protectedEndpoints: [.init(host: "api.example.com", pathPrefix: "/")],
+                    xhrBridgeEnabled: true), injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.userContentController = controller
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        try await load(view)
+        _ = try await view.callAsyncJavaScript(
+            """
+            fetch('https://api.example.com/slow').catch(() => {});
+            const xhr = new XMLHttpRequest(); xhr.open('GET', 'https://api.example.com/slow'); xhr.send();
+            return true;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        for _ in 0..<100 where handler.started.count < 2 { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertEqual(handler.started.count, 2)
+        XCTAssertTrue(handler.cancelled.isEmpty)
+
+        try await load(view, html: "<p>next page</p>")
+        for _ in 0..<100 where handler.cancelled.count < 2 { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertEqual(Set(handler.cancelled), Set(handler.started))
     }
 
     func testSubmitListenersCanCancelAndMutateProtectedForms() async throws {

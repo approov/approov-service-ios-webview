@@ -202,4 +202,9 @@ The bridge checks its request hook before each protected request and installs it
 - Make sure that cancellation stops pending native work when the flow closes.
 - Make sure that a release build contains no development key or sensitive diagnostic output.
 
+- Make sure that no page library depends on a hook in `XMLHttpRequest.prototype.send` for protected requests.
+- Make sure that no protected call uses `sendBeacon`, `EventSource`, `WebSocket` or synchronous XHR.
+- Make sure that a reload on a form result page is handled.
+- Make sure that the page listens for `approov:form-error` and shows a message. A failed protected form changes nothing on screen by itself.
+
 Initial loads, links, assets, workers, and unsupported form targets need separate transport decisions. See [routing boundaries](../README.md#routing-boundaries-and-compatibility).

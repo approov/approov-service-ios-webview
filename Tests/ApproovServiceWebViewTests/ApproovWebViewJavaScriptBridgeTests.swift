@@ -103,7 +103,9 @@ final class ApproovWebViewJavaScriptBridgeTests: XCTestCase {
         )
 
         XCTAssertTrue(source.contains("function ApproovXMLHttpRequest()"))
-        XCTAssertTrue(source.contains("const xhr = new OriginalXMLHttpRequest();"))
+        // A subclass keeps its prototype. A plain instance is the native object.
+        XCTAssertTrue(source.contains("Reflect.construct(OriginalXMLHttpRequest, [], new.target)"))
+        XCTAssertTrue(source.contains(": new OriginalXMLHttpRequest();"))
         XCTAssertTrue(source.contains("window.XMLHttpRequest.prototype = OriginalXMLHttpRequest.prototype;"))
         XCTAssertTrue(source.contains("if (!protectedState.active) {"))
     }

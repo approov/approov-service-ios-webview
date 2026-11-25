@@ -33,6 +33,12 @@ Released versions are tagged in git.
   * Report unprotected requests to native only when debug logging is on.
   * Return standard HTTP status text, and match non-ASCII path prefixes.
   * Let ambiguous paths outside every protected rule stay with WebKit.
+  * Cancel a document's protected requests when it unloads, so they stop holding request slots.
+  * Keep subclasses of `XMLHttpRequest` and `new xhr.constructor()` bridged.
+  * Complete requests that receive a 301 or 308. They stalled until the resource deadline and then failed.
+  * Re-send the body of a same-origin 307 or 308 as data.
+  * Report response status codes outside 200 to 599 from `fetch` instead of rejecting.
+  * Apply `mutateRequest` once per request when a host wraps the WebView service mutator.
 
 ### Added
   * Independent form-interception configuration and explicit shared-service ownership.

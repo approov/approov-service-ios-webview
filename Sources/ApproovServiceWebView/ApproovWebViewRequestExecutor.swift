@@ -302,6 +302,11 @@ final actor ApproovWebViewRequestExecutor {
                 &redirectRequest, from: sourceURL,
                 endpoints: configuration.protectedEndpoints
             )
+            if redirectRequest.httpBodyStream != nil {
+                // Foundation proposes a 307 or 308 with a one-shot stream.
+                // Send the original bytes as data, so a retry can replay them.
+                redirectRequest.httpBody = currentRequest.httpBody
+            }
             // Keep only page-controlled headers that remain after Foundation's
             // redirect transformations and our cross-origin sanitization.
             remainingPageHeaders = remainingPageHeaders.reduce(into: [:]) { result, entry in

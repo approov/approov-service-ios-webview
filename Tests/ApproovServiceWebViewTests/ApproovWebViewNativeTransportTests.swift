@@ -112,6 +112,24 @@ final class ApproovWebViewNativeTransportTests: XCTestCase {
         } catch { XCTAssertEqual((error as? URLError)?.code, .cancelled) }
     }
 
+    func testPermanentRedirectsCompleteInsteadOfStalling() async throws {
+        let server = try await LoopbackServer.start()
+        defer { server.stop() }
+        for path in ["/moved301", "/moved308"] {
+            let started = Date()
+            do {
+                _ = try await executor(server, duration: 10).execute(
+                    request(server, path: path), context: context(server))
+                XCTFail("The loopback fixture uses HTTP, so the redirect policy must refuse the next hop")
+            } catch {
+                // The redirect reached the policy check. Before the fix the task
+                // never completed and failed with a timeout after the deadline.
+                XCTAssertEqual((error as? URLError)?.code, .unsupportedURL, path)
+            }
+            XCTAssertLessThan(Date().timeIntervalSince(started), 5, path)
+        }
+    }
+
     func testSigningMarkerSurvivesTaskConstructionWithoutDisablingPinning() throws {
         let previous = ApproovService.getServiceMutator()
         let configuration = ApproovWebViewConfiguration(
@@ -228,6 +246,12 @@ private final class LoopbackServer: @unchecked Sendable {
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
                 + String(event.utf8.count, radix: 16) + "\r\n" + event + "\r\n"
             connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in })
+            return
+        }
+        if path == "/moved301" || path == "/moved308" {
+            let status = path == "/moved301" ? "301 Moved Permanently" : "308 Permanent Redirect"
+            let response = "HTTP/1.1 \(status)\r\nLocation: /small\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
             return
         }
         let body = path == "/small" ? Data("synthetic".utf8) : Data(repeating: 65, count: 32 * 1024)

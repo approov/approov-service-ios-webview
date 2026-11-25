@@ -16,8 +16,32 @@ final class ApproovWebViewServiceMutatorTests: XCTestCase {
             mutateRequest: { request in
                 var request = request
                 request.setValue("synthetic-key", forHTTPHeaderField: "Api-Key")
+                request.addValue("once", forHTTPHeaderField: "X-Applied")
                 return request
             })
+    }
+
+    func testMutateRequestRunsOncePerSigningPass() {
+        let previous = ApproovService.getServiceMutator()
+        ApproovWebViewServiceMutator.installOrUpdateScope(scopeID: "once-fixture", configuration: configuration())
+        defer {
+            ApproovWebViewServiceMutator.removeScope("once-fixture")
+            ApproovService.setServiceMutator(previous)
+        }
+        var request = URLRequest(url: URL(string: "https://api.example.com/data")!)
+        ApproovWebViewServiceMutator.setWebViewScope("once-fixture", on: &request)
+
+        // Two wrappers in one chain apply the mutation twice without the marker.
+        let first = ApproovWebViewServiceMutator.applyScopedMutation(to: request)
+        let second = ApproovWebViewServiceMutator.applyScopedMutation(to: first)
+        XCTAssertEqual(second.value(forHTTPHeaderField: "X-Applied"), "once")
+
+        // The next hop is signed again, so the mutation applies again, once.
+        var nextHop = second
+        nextHop.setValue(nil, forHTTPHeaderField: "X-Applied")
+        ApproovWebViewServiceMutator.clearAlreadySigned(&nextHop)
+        let third = ApproovWebViewServiceMutator.applyScopedMutation(to: nextHop)
+        XCTAssertEqual(third.value(forHTTPHeaderField: "X-Applied"), "once")
     }
 
     func testHookIsReinstalledAfterTheMutatorIsReplaced() {

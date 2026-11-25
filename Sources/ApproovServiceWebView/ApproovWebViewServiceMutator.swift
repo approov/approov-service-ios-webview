@@ -18,10 +18,14 @@ final class ApproovWebViewServiceMutator: ApproovServiceMutator {
 
     private static let requestScopeProperty = "ApproovWebViewBridge.ScopeID"
     private static let signedRequestProperty = "ApproovWebViewBridge.AlreadySigned"
+    private static let mutatedRequestProperty = "ApproovWebViewBridge.Mutated"
 
+    /// Resets the per-hop markers, so the next signing pass signs the request
+    /// and applies the host mutation once.
     static func clearAlreadySigned(_ request: inout URLRequest) {
         let mutable = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
         URLProtocol.removeProperty(forKey: signedRequestProperty, in: mutable)
+        URLProtocol.removeProperty(forKey: mutatedRequestProperty, in: mutable)
         request = mutable as URLRequest
     }
 
@@ -85,10 +89,19 @@ final class ApproovWebViewServiceMutator: ApproovServiceMutator {
 
     /// Applies the host's `mutateRequest` to a request tagged with a WebView
     /// scope. Other requests pass through unchanged.
+    ///
+    /// The mutation runs once per signing pass. A host that wraps this mutator
+    /// in its own puts two of these in the chain after a reinstall, and the
+    /// second one must not apply `mutateRequest` again.
     static func applyScopedMutation(to request: URLRequest) -> URLRequest {
-        guard let scopePolicy = scopePolicy(for: request) else { return request }
+        guard let scopePolicy = scopePolicy(for: request),
+            URLProtocol.property(forKey: mutatedRequestProperty, in: request) as? Bool != true
+        else { return request }
         scopePolicy.logger.debug("Applying host request mutation for \(request.logDescription)")
-        return scopePolicy.mutateRequest(request)
+        let mutated = scopePolicy.mutateRequest(request)
+        let marked = (mutated as NSURLRequest).mutableCopy() as! NSMutableURLRequest
+        URLProtocol.setProperty(true, forKey: mutatedRequestProperty, in: marked)
+        return marked as URLRequest
     }
 
     static func setWebViewScope(_ scopeID: String, on request: inout URLRequest) {
